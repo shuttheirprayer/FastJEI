@@ -19,12 +19,17 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 public final class SearchIndexBuilder {
 	private SearchIndexBuilder() {}
 
 	private static final String TOOLTIP_PREFIX_ID = "tooltip";
+	private static final int SLICE_START = 256;
+	private static final int SLICE_MIN = 32;
+	private static final int SLICE_MAX = 8192;
+	private static final long SLICE_TARGET_NANOS = 8_000_000L;
 
 	private static final Method GET_MODE;
 
@@ -97,6 +102,96 @@ public final class SearchIndexBuilder {
 			);
 		}
 		return searchables;
+	}
+
+	public static List<PrefixedSearchable<IListElementInfo<?>, IListElement<?>>> buildSliced(
+			List<PrefixInfo<IListElementInfo<?>, IListElement<?>>> prefixInfos,
+			Collection<IListElementInfo<?>> infos,
+			Consumer<Runnable> onRenderThread
+	) {
+		long start = System.nanoTime();
+		int count = prefixInfos.size();
+		List<IListElementInfo<?>> list = new ArrayList<>(infos);
+		int n = list.size();
+		boolean parallelTooltips = FastJeiConfig.PARALLEL_TOOLTIPS && Fastjei.concurrentSafetySetsInstalled;
+		@SuppressWarnings("unchecked")
+		Collection<String>[][] strings = new Collection[count][];
+		int[] slice = {SLICE_START};
+		int slices = 0;
+		boolean[] warmed = {false};
+		for (int p = 0; p < count; p++) {
+			PrefixInfo<IListElementInfo<?>, IListElement<?>> prefixInfo = prefixInfos.get(p);
+			if (isDisabled(prefixInfo)) {
+				continue;
+			}
+			Collection<String>[] out = strings[p] = newStringsArray(n);
+			boolean tooltips = parallelTooltips && isTooltipPrefix(prefixInfo);
+			for (int from = 0; from < n; ) {
+				int lo = from;
+				int hi = Math.min(n, from + slice[0]);
+				onRenderThread.accept(() -> {
+					long t0 = System.nanoTime();
+					if (tooltips) {
+						if (!warmed[0]) {
+							TooltipWarmup.run();
+							warmed[0] = true;
+						}
+						try {
+							WorkerPool.get().submit(() -> IntStream.range(lo, hi).parallel().forEach(i -> out[i] = safeGetStrings(prefixInfo, list.get(i)))).get();
+						} catch (InterruptedException e) {
+							Thread.currentThread().interrupt();
+							throw new RuntimeException("[FastJEI] Is interrupted while building JEI search index..", e);
+						} catch (ExecutionException e) {
+							Fastjei.LOGGER.error("[FastJEI] Parallel search index slice failed - rebuilding it..", e.getCause());
+							for (int i = lo; i < hi; i++) {
+								if (out[i] == null) {
+									out[i] = safeGetStrings(prefixInfo, list.get(i));
+								}
+							}
+						}
+					} else {
+						for (int i = lo; i < hi; i++) {
+							out[i] = safeGetStrings(prefixInfo, list.get(i));
+						}
+					}
+					long took = Math.max(1L, System.nanoTime() - t0);
+					slice[0] = (int) Math.max(SLICE_MIN, Math.min(SLICE_MAX, (long) (hi - lo) * SLICE_TARGET_NANOS / took));
+				});
+				slices++;
+				from = hi;
+			}
+		}
+		List<PrefixedSearchable<IListElementInfo<?>, IListElement<?>>> searchables = new ArrayList<>(count);
+		long puts = 0;
+		for (int p = 0; p < count; p++) {
+			PrefixInfo<IListElementInfo<?>, IListElement<?>> prefixInfo = prefixInfos.get(p);
+			ISearchStorageBuilder<IListElement<?>> builder = prefixInfo.createStorageBuilder();
+			Collection<String>[] out = strings[p];
+			if (out != null) {
+				for (int i = 0; i < n; i++) {
+					IListElement<?> element = list.get(i).getElement();
+					for (String string : out[i]) {
+						if (!string.trim().isEmpty()) {
+							puts++;
+						}
+						putIfNotBlank(builder, string, element);
+					}
+				}
+			}
+			searchables.add(new PrefixedSearchable<>(builder.build(), prefixInfo));
+		}
+		if (FastJeiConfig.TIMINGS) {
+			Fastjei.LOGGER.info(
+					"[FastJEI] Built search indexes for {} ingredients x {} prefixes in {} ms in {} render thread slices, {} entries (parallel tooltips: {})",
+					n, count, (System.nanoTime() - start) / 1_000_000, slices, puts, parallelTooltips
+			);
+		}
+		return searchables;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Collection<String>[] newStringsArray(int size) {
+		return new Collection[size];
 	}
 
 	private static boolean isTooltipPrefix(PrefixInfo<IListElementInfo<?>, IListElement<?>> prefixInfo) {

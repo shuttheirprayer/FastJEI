@@ -11,7 +11,8 @@
     "ElementSearchMixin",
     "JeiStarterMixin",
     "PluginCallerMixin",
-    "ErrorUtilMixin"
+    "ErrorUtilMixin",
+    "RuntimeEventSubscriptionsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

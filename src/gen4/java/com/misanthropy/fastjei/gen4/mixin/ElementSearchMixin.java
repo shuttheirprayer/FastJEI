@@ -87,7 +87,7 @@ public abstract class ElementSearchMixin {
 			boolean parallel = infos.size() >= FASTJEI_MIN_PARALLEL_BATCH;
 			List<List<PrefixedSearchable<IListElementInfo<?>, IListElement<?>>>> built = new ArrayList<>(1);
 			if (AsyncJeiStart.inWorker() && FastJeiConfig.PARALLEL_TOOLTIPS) {
-				AsyncJeiStart.onRenderThread(() -> built.add(SearchIndexBuilder.build(prefixInfos, infos, parallel)));
+				built.add(SearchIndexBuilder.buildSliced(prefixInfos, infos, AsyncJeiStart::onRenderThread));
 			} else {
 				built.add(SearchIndexBuilder.build(prefixInfos, infos, parallel));
 			}
