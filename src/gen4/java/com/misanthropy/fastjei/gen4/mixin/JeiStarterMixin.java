@@ -2,11 +2,13 @@ package com.misanthropy.fastjei.gen4.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
 import com.misanthropy.fastjei.FastJeiConfig;
 import com.misanthropy.fastjei.gen4.AsyncJeiStart;
 import mezz.jei.api.IModPlugin;
 import mezz.jei.api.runtime.IJeiRuntime;
 import mezz.jei.common.Internal;
+import mezz.jei.library.runtime.JeiRuntime;
 import mezz.jei.library.startup.IStopCallback;
 import mezz.jei.library.startup.JeiStarter;
 import net.minecraft.client.Minecraft;
@@ -71,15 +73,20 @@ public abstract class JeiStarterMixin {
 	@WrapOperation(
 			method = "start",
 			at = @At(value = "INVOKE", target = "Lmezz/jei/library/load/PluginCaller;callOnPlugins(Ljava/lang/String;Ljava/util/List;Ljava/util/function/Consumer;)V", ordinal = 2))
-	private void fastjei$sendRuntimeOnRenderThread(String title, List<IModPlugin> plugins, Consumer<IModPlugin> func, Operation<Void> original) {
-		AsyncJeiStart.onRenderThread(() -> original.call(title, plugins, func));
+	private void fastjei$sendRuntimeOnRenderThread(String title, List<IModPlugin> plugins, Consumer<IModPlugin> func, Operation<Void> original, @Local JeiRuntime jeiRuntime) {
+		AsyncJeiStart.onRenderThread(() -> {
+			original.call(title, plugins, func);
+			Internal.setRuntime(jeiRuntime);
+		});
 	}
 
 	@WrapOperation(
 			method = "start",
 			at = @At(value = "INVOKE", target = "Lmezz/jei/common/Internal;setRuntime(Lmezz/jei/api/runtime/IJeiRuntime;)V"))
 	private void fastjei$setRuntimeOnRenderThread(IJeiRuntime runtime, Operation<Void> original) {
-		AsyncJeiStart.onRenderThread(() -> original.call(runtime));
+		if (!AsyncJeiStart.inWorker()) {
+			original.call(runtime);
+		}
 	}
 
 	@WrapOperation(
